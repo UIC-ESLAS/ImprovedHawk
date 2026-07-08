@@ -1,0 +1,290 @@
+#include "macros.i"
+
+.syntax unified
+.cpu cortex-m4
+.thumb
+
+
+.macro full_plant a0, a1, a2, a3, q, qa, tmp, plantconst
+	movw \plantconst, #21817
+	movt \plantconst, #5
+	double_plant \a0, \q, \qa, \tmp, \plantconst
+	double_plant \a1, \q, \qa, \tmp, \plantconst
+	double_plant \a2, \q, \qa, \tmp, \plantconst
+	double_plant \a3, \q, \qa, \tmp, \plantconst
+.endm
+
+.macro double_plant a, q, qa, tmp, plantconst
+	smulwb \tmp, \plantconst, \a
+	smulwt \a, \plantconst, \a
+	smlabt \tmp, \tmp, \q, \qa
+	smlabt \a, \a, \q, \qa
+	pkhtb \a, \a, \tmp, asr #16
+.endm
+
+.macro double_butterfly_plant_last a0, a1, twiddle0, twiddle1, q, qa, tmp
+	usub16 \tmp, \a0, \a1
+	uadd16 \a0, \a0, \a1
+	smulwb \a1, \twiddle0, \tmp
+	smulwt \tmp, \twiddle0, \tmp
+	smlabt \a1, \a1, \q, \qa
+	smlabt \tmp, \tmp, \q, \qa
+	// twiddle = PLANT^2 * N^-1 % Q
+	smulwt \tmp, \twiddle1, \tmp
+	smulwt \a1, \twiddle1, \a1
+	smlabt \tmp, \tmp, \q, \qa
+	smlabt \a1, \a1, \q, \qa
+	pkhtb \a1, \tmp, \a1, asr #16
+	smulwb \tmp, \twiddle1, \a0
+	smulwt \a0, \twiddle1, \a0
+	smlabt \tmp, \tmp, \q, \qa
+	smlabt \a0, \a0, \q, \qa
+	pkhtb \a0, \a0, \tmp, asr #16
+.endm
+
+.macro double_butterfly_plant a0, a1, twiddle, q, qa, tmp
+	usub16 \tmp, \a0, \a1
+	uadd16 \a0, \a0, \a1
+	smulwb \a1, \twiddle, \tmp
+	smulwt \tmp, \twiddle, \tmp
+	smlabt \a1, \a1, \q, \qa
+	smlabt \tmp, \tmp, \q, \qa
+	pkhtb \a1, \tmp, \a1, asr #16
+.endm
+
+.macro two_double_butterfly_plant a0, a1, a2, a3, twiddle0, twiddle1, q, qa, tmp
+	double_butterfly_plant \a0, \a1, \twiddle0, \q, \qa, \tmp
+	double_butterfly_plant \a2, \a3, \twiddle1, \q, \qa, \tmp
+.endm
+
+.macro butterfly_plant a, twiddle, q, qa, tmp
+	sub \tmp, \a, \a, asr #16
+	smulwb \tmp, \twiddle, \tmp
+	smlabt \tmp, \tmp, \q, \qa
+	add \twiddle, \a, \a, asr #16
+	pkhtb \a, \tmp, \twiddle
+.endm
+
+.macro two_butterfly_plant a0, a1, twiddle0, twiddle1, q, qa, tmp
+	butterfly_plant \a0, \twiddle0, \q, \qa, \tmp
+	butterfly_plant \a1, \twiddle1, \q, \qa, \tmp
+.endm
+
+
+.global intt_fast_sign_plant
+.type intt_fast_sign_plant, %function
+.align 2
+intt_fast_sign_plant:
+	push {r4-r11, r14}
+	
+	poly        .req r0
+	twiddle_ptr .req r1
+	poly0       .req r2
+	poly1       .req r3
+	poly2       .req r4
+	poly3       .req r5
+	poly4       .req r6
+	poly5       .req r7
+	poly6       .req r8
+	poly7       .req r9
+	twiddle0    .req r10
+	twiddle1    .req r11
+	q           .req r12
+	qa          .req r0
+	qa1         .req r1
+	tmp         .req r14
+	plantconst  .req r10
+
+	movt q, #12289
+	
+
+	### LAYER 9+8+7+6
+	
+	.equ distance, 16
+	.equ strincr, 32
+
+	add tmp, poly, #strincr*64
+	vmov s16, tmp
+	
+	1:
+	
+		vmov s17, poly
+	
+		load poly, poly0, poly1, poly2, poly3, #0, #distance/4, #2*distance/4, #3*distance/4
+		load poly, poly4, poly5, poly6, poly7, #distance, #5*distance/4, #6*distance/4, #7*distance/4
+		
+		movw qa, #24578
+		
+		### layer 9
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_butterfly_plant poly0, poly1, twiddle0, twiddle1, q, qa, tmp
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_butterfly_plant poly2, poly3, twiddle0, twiddle1, q, qa, tmp
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_butterfly_plant poly4, poly5, twiddle0, twiddle1, q, qa, tmp
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_butterfly_plant poly6, poly7, twiddle0, twiddle1, q, qa, tmp
+		
+		full_plant poly0, poly1, poly2, poly3, q, qa, tmp, plantconst
+		full_plant poly4, poly5, poly6, poly7, q, qa, tmp, plantconst
+		
+		### layer 8
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_double_butterfly_plant poly0, poly1, poly2, poly3, twiddle0, twiddle1, q, qa, tmp
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_double_butterfly_plant poly4, poly5, poly6, poly7, twiddle0, twiddle1, q, qa, tmp
+		
+		### layer 7
+		ldrd twiddle0, twiddle1, [twiddle_ptr], #8
+		two_double_butterfly_plant poly0, poly2, poly1, poly3, twiddle0, twiddle0, q, qa, tmp
+		two_double_butterfly_plant poly4, poly6, poly5, poly7, twiddle1, twiddle1, q, qa, tmp
+		
+		full_plant poly0, poly1, poly4, poly5, q, qa, tmp, plantconst
+		
+		### layer 6
+		ldr twiddle0, [twiddle_ptr], #4
+		two_double_butterfly_plant poly0, poly4, poly1, poly5, twiddle0, twiddle0, q, qa, tmp
+		two_double_butterfly_plant poly2, poly6, poly3, poly7, twiddle0, twiddle0, q, qa, tmp
+		
+		vmov poly, s17
+		
+		store poly, poly4, poly5, poly6, poly7, #distance, #5*distance/4, #6*distance/4, #7*distance/4
+		str poly1, [poly, #distance/4]
+		str poly2, [poly, #2*distance/4]
+		str poly3, [poly, #3*distance/4]
+		str poly0, [poly], #strincr
+		
+		vmov tmp, s16
+		cmp.w poly, tmp
+		
+	bne.w 1b
+	
+	
+	sub.w poly, #strincr*64
+	
+	
+	### LAYER 5+4+3
+
+	.equ distance, distance*8
+	.equ strincr, strincr/8
+	
+	movw tmp, #0
+	
+	2:
+	
+		vmov s8, tmp
+		
+		vldm twiddle_ptr!, {s9-s15}
+
+		add tmp, poly, #strincr*8
+		vmov s16, tmp
+	
+		3:
+
+			vmov s17, poly
+	
+			load poly, poly0, poly1, poly2, poly3, #0, #distance/4, #2*distance/4, #3*distance/4
+			load poly, poly4, poly5, poly6, poly7, #distance, #5*distance/4, #6*distance/4, #7*distance/4
+			
+			movw qa, #24578
+			
+			### layer 5
+		        vmov twiddle0, s12
+		        vmov twiddle1, s13
+		        two_double_butterfly_plant poly0, poly1, poly2, poly3, twiddle0, twiddle1, q, qa, tmp
+		        vmov twiddle0, s14
+		        vmov twiddle1, s15
+		        two_double_butterfly_plant poly4, poly5, poly6, poly7, twiddle0, twiddle1, q, qa, tmp
+		        
+		        full_plant poly0, poly2, poly4, poly6, q, qa, tmp, plantconst
+		        
+		        ### layer 4
+		        vmov twiddle0, s10
+		        vmov twiddle1, s11
+		        two_double_butterfly_plant poly0, poly2, poly1, poly3, twiddle0, twiddle0, q, qa, tmp
+		        two_double_butterfly_plant poly4, poly6, poly5, poly7, twiddle1, twiddle1, q, qa, tmp
+		        
+		        ### layer 3
+		        vmov twiddle0, s9
+		        two_double_butterfly_plant poly0, poly4, poly1, poly5, twiddle0, twiddle0, q, qa, tmp
+		        two_double_butterfly_plant poly2, poly6, poly3, poly7, twiddle0, twiddle0, q, qa, tmp
+			
+			full_plant poly0, poly1, poly2, poly3, q, qa, tmp, plantconst
+			
+			vmov poly, s17
+			
+			store poly, poly4, poly5, poly6, poly7, #distance, #5*distance/4, #6*distance/4, #7*distance/4
+			str poly1, [poly, #distance/4]
+			str poly2, [poly, #2*distance/4]
+			str poly3, [poly, #3*distance/4]
+			str poly0, [poly], #strincr
+			
+			vmov tmp, s16
+			cmp.w poly, tmp
+		
+		bne.w 3b
+		
+		add poly, #224
+		
+		vmov tmp, s8
+		add tmp, #1
+		cmp tmp, #8
+		
+	bne.w 2b
+	
+	
+	sub.w poly, #2048
+	
+	
+	### LAYER 2+1+0
+	
+	.equ distance, distance*8
+	
+	vldm twiddle_ptr!, {s8-s15}
+	
+	movw qa1, #24578
+	
+	add tmp, poly, #strincr*64
+	vmov s16, tmp
+	
+	4:
+	
+		load poly, poly0, poly1, poly2, poly3, #0, #distance/4, #2*distance/4, #3*distance/4
+		load poly, poly4, poly5, poly6, poly7, #distance, #5*distance/4, #6*distance/4, #7*distance/4
+		
+		### layer 2
+		vmov twiddle0, s11
+		vmov twiddle1, s12
+		two_double_butterfly_plant poly0, poly1, poly2, poly3, twiddle0, twiddle1, q, qa1, tmp
+		vmov twiddle0, s13
+		vmov twiddle1, s14
+		two_double_butterfly_plant poly4, poly5, poly6, poly7, twiddle0, twiddle1, q, qa1, tmp
+		
+		### layer 1
+		vmov twiddle0, s9
+		vmov twiddle1, s10
+		two_double_butterfly_plant poly0, poly2, poly1, poly3, twiddle0, twiddle0, q, qa1, tmp
+		two_double_butterfly_plant poly4, poly6, poly5, poly7, twiddle1, twiddle1, q, qa1, tmp
+		
+		full_plant poly0, poly1, poly4, poly5, q, qa1, tmp, plantconst
+		
+		### layer 0
+		vmov twiddle0, s8
+		vmov twiddle1, s15
+		double_butterfly_plant_last poly0, poly4, twiddle0, twiddle1, q, qa1, tmp
+		double_butterfly_plant_last poly1, poly5, twiddle0, twiddle1, q, qa1, tmp
+		double_butterfly_plant_last poly2, poly6, twiddle0, twiddle1, q, qa1, tmp
+		double_butterfly_plant_last poly3, poly7, twiddle0, twiddle1, q, qa1, tmp
+		
+		store poly, poly4, poly5, poly6, poly7, #distance, #5*distance/4, #6*distance/4, #7*distance/4
+		str poly1, [poly, #distance/4]
+		str poly2, [poly, #2*distance/4]
+		str poly3, [poly, #3*distance/4]
+		str poly0, [poly], #strincr
+		
+		vmov tmp, s16
+		cmp.w poly, tmp
+		
+	bne.w 4b
+
+	pop {r4-r11, pc}
